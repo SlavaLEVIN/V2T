@@ -21,11 +21,12 @@ LOCK = threading.RLock()
 
 
 class Job:
-    def __init__(self, base, size, language, speakers, owner):
+    def __init__(self, base, size, language, speakers, owner, filename):
         self.id = secrets.token_hex(24)
         self.directory = base / self.id
         self.directory.mkdir(mode=0o700)
         self.size, self.language, self.speakers, self.owner = size, language, speakers, owner
+        self.filename = filename
         self.offset = 0
         self.process = None
         (self.directory / "input").touch()
@@ -142,8 +143,13 @@ class Handler(BaseHTTPRequestHandler):
         owner = origin or LOCAL
         if self.command == "GET" and self.path == "/api/health":
             models = self.server.models
-            return self.reply({"ready": (models / "whisper/config.json").is_file() and any(
-                (models / "whisper" / name).is_file() for name in ("weights.npz", "weights.safetensors"))})
+            ready = (models / "whisper/config.json").is_file() and any(
+                (models / "whisper" / name).is_file() for name in ("weights.npz", "weights.safetensors"))
+            with LOCK:
+                job = self.server.job
+                current = ({"id": job.id, "filename": job.filename, **job.status()}
+                           if job and job.owner == owner else None)
+            return self.reply({"ready": ready, "current": current})
         with LOCK:
             return self.job_request(match, owner)
 
@@ -152,12 +158,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/jobs" and self.command == "POST":
             data = json.loads(self.rfile.read(self.length(4096)))
             size, language, speakers = data.get("size"), data.get("language"), data.get("speakers")
+            filename = data.get("filename", "Расшифровка")
             if type(size) is not int or size <= 0 or language not in ("auto", "ru", "en") or type(speakers) is not bool:
                 raise ValueError("Выберите непустой файл и язык.")
+            if not isinstance(filename, str) or not filename or len(filename) > 1024:
+                raise ValueError("Проверьте имя файла.")
+            if job and (job.owner != owner or job.status()["stage"] not in {"done", "error"}):
+                return self.reply({"error": "Сервис занят другой задачей. Дождитесь её завершения или отмените её в исходной вкладке."}, 409)
+            new_job = Job(self.server.base, size, language, speakers, owner, filename)
             if job:
-                return self.reply({"error": "В сервисе уже есть запись. Удалите её или перезапустите сервис."}, 409)
-            job = self.server.job = Job(self.server.base, size, language, speakers, owner)
-            return self.reply({"id": job.id}, 201)
+                job.stop()
+            self.server.job = new_job
+            return self.reply({"id": new_job.id}, 201)
         if not match or not job or match[1] != job.id or owner != job.owner:
             return self.reply({"error": "Запись недоступна."}, 404)
         operation = self.command, match[2]

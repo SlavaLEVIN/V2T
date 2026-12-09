@@ -27,7 +27,7 @@ function controls() {
   $("start").disabled = busy || !connected || !file;
   for (const id of ["file", "language", "speakers", "connect", "key"]) $(id).disabled = busy;
   $("clear").hidden = !job && !busy;
-  $("clear").textContent = busy ? "Отменить" : "Удалить результат";
+  $("clear").textContent = busy ? "Отменить" : (result ? "Удалить результат" : "Удалить задачу");
 }
 
 async function connect() {
@@ -37,6 +37,31 @@ async function connect() {
     connected = status.ready;
     $("status").textContent = connected ? "Сервис подключён." : "Скачайте Whisper по инструкции в README.";
     if (hosted && connected) $("key").value = "";
+    if (status.current && status.current.id !== job) {
+      resetResult();
+      const current = status.current;
+      job = current.id;
+      resultName = current.filename;
+      if (current.stage === "done") {
+        await showResult("jobs/" + job);
+      } else if (current.stage === "upload") {
+        $("status").textContent = "Передача ещё не завершена. Если исходная вкладка закрыта, удалите эту задачу и выберите файл снова.";
+      } else if (current.stage === "error") {
+        $("status").textContent = current.message;
+      } else {
+        busy = true;
+        controller = new AbortController();
+        const signal = controller.signal;
+        controls();
+        try {
+          await followJob("jobs/" + job, signal);
+        } catch (error) {
+          if (!signal.aborted) $("status").textContent = error.message;
+        } finally {
+          await finishJob(signal);
+        }
+      }
+    }
   } catch (error) {
     connected = false;
     $("status").textContent = error instanceof TypeError
@@ -51,6 +76,24 @@ function select(fileToUse) {
   file = fileToUse;
   $("filename").textContent = file.name + " · " + (file.size / 1048576).toFixed(1) + " МБ";
   controls();
+}
+
+async function showResult(route, signal) {
+  result = await api(route + "/result", {signal});
+  render(route);
+  $("status").textContent = result.segments.length
+    ? `Готово · ${stamp(result.duration)} · ${result.language ?? ""} · ${result.codec}`
+    : "Готово. Речь не найдена.";
+}
+
+async function followJob(route, signal) {
+  while (!signal.aborted) {
+    const status = await api(route, {signal});
+    if (status.stage === "error") throw new Error(status.message);
+    if (status.stage === "done") return showResult(route, signal);
+    showProgress(stages[status.stage] ?? "Обработка", status.progress);
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
 }
 
 function showProgress(stage, progress) {
@@ -78,20 +121,35 @@ async function removeJob() {
   resetResult();
 }
 
+async function finishJob(signal, canCancel = true) {
+  if (signal.aborted && canCancel) {
+    try {
+      await removeJob();
+      $("status").textContent = "Обработка отменена. Временные файлы удалены.";
+    } catch (error) { $("status").textContent = error.message; }
+  }
+  busy = false;
+  $("progress").hidden = true;
+  controls();
+}
+
 async function start() {
   if (busy) return;
   const recording = file;
   busy = true;
   controller = new AbortController();
   const signal = controller.signal;
+  let created = false;
   controls();
   try {
-    await removeJob();
-    if (signal.aborted) return;
     ({id: job} = await api("jobs", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({size: recording.size, language: $("language").value, speakers: $("speakers").checked}),
+      body: JSON.stringify({filename: recording.name, size: recording.size,
+        language: $("language").value, speakers: $("speakers").checked}),
     }));
+    created = true;
+    resetResult();
+    resultName = recording.name;
     const route = "jobs/" + job;
     let offset = 0;
     while (offset < recording.size) {
@@ -102,36 +160,16 @@ async function start() {
       }));
     }
     await api(route + "/start", {method: "POST", signal});
-    while (!signal.aborted) {
-      const status = await api(route, {signal});
-      if (status.stage === "error") throw new Error(status.message);
-      if (status.stage === "done") {
-        result = await api(route + "/result", {signal});
-        resultName = recording.name;
-        render(route);
-        $("status").textContent = result.segments.length
-          ? `Готово · ${stamp(result.duration)} · ${result.language ?? ""} · ${result.codec}`
-          : "Готово. Речь не найдена.";
-        break;
-      }
-      showProgress(stages[status.stage] ?? "Обработка", status.progress);
-      await new Promise(resolve => setTimeout(resolve, 600));
-    }
+    await followJob(route, signal);
   } catch (error) {
     if (!signal.aborted) {
-      try { await removeJob(); } catch { /* The same job can be cleared after reconnecting. */ }
+      if (created) {
+        try { await removeJob(); } catch { /* The same job can be cleared after reconnecting. */ }
+      }
       $("status").textContent = error.message;
     }
   } finally {
-    if (signal.aborted) {
-      try {
-        await removeJob();
-        $("status").textContent = "Обработка отменена. Временные файлы удалены.";
-      } catch (error) { $("status").textContent = error.message; }
-    }
-    busy = false;
-    $("progress").hidden = true;
-    controls();
+    await finishJob(signal, created);
   }
 }
 

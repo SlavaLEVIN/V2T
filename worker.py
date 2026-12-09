@@ -67,6 +67,148 @@ def windows(source, total, step, context):
         yield start / RATE, end / RATE, left / RATE, pcm.astype(np.float32) / 32768
 
 
+def shared_time(first, second):
+    seconds = 0.0
+    i = j = 0
+    while i < len(first) and j < len(second):
+        a, b = first[i]
+        c, d = second[j]
+        seconds += max(0, min(b, d) - max(a, c))
+        if b < d:
+            i += 1
+        else:
+            j += 1
+    return seconds
+
+
+def exclusive_parts(turns, others):
+    blocked = sorted(others)
+    for start, end in turns:
+        for a, b in blocked:
+            if b <= start:
+                continue
+            if a >= end:
+                break
+            if a > start:
+                yield start, a
+            start = max(start, b)
+            if start >= end:
+                break
+        if start < end:
+            yield start, end
+
+
+def embedding_for(extractor, pcm, left, turns):
+    stream = extractor.create_stream()
+    remaining = 20 * RATE
+    for start, end in sorted(turns, key=lambda turn: turn[1] - turn[0], reverse=True):
+        a, b = (max(0, round((time - left) * RATE)) for time in (start, end))
+        if b - a < RATE // 3:
+            continue
+        piece = pcm[a:min(b, a + remaining)]
+        stream.accept_waveform(RATE, piece)
+        remaining -= len(piece)
+        if remaining <= 0:
+            break
+    seconds = 20 - remaining / RATE
+    if seconds < 0.75:
+        return None, seconds
+    stream.input_finished()
+    if not extractor.is_ready(stream):
+        return None, seconds
+    vector = np.array(extractor.compute(stream))
+    norm = np.linalg.norm(vector)
+    return (vector / norm if norm else None), seconds
+
+
+class VoiceTrack:
+    def __init__(self, window, core, clean, vector, seconds):
+        self.window, self.core, self.clean = window, core, clean
+        self.vector, self.seconds = vector, seconds
+        self.group = None
+
+
+class VoiceGroup:
+    def __init__(self):
+        self.members = []
+        self.evidence = 0
+        self.centroid = None
+        self.vector_sum = None
+        self.by_window = collections.defaultdict(list)
+
+    def add(self, track):
+        self.members.append(track)
+        track.group = self
+        self.evidence += track.seconds
+        turns = self.by_window[track.window]
+        turns.extend(track.core)
+        turns.sort()
+        if track.vector is not None:
+            weighted = track.vector * min(track.seconds, 12)
+            self.vector_sum = weighted if self.vector_sum is None else self.vector_sum + weighted
+            norm = np.linalg.norm(self.vector_sum)
+            self.centroid = self.vector_sum / norm if norm else None
+
+    def conflicts(self, other):
+        return any(shared_time(self.by_window[window], other.by_window[window]) > 0.5
+                   for window in self.by_window.keys() & other.by_window.keys())
+
+
+def link_windows(previous, current, boundary):
+    def head(track):
+        return [(max(a, boundary - 8), min(b, boundary + 8))
+                for a, b in track.clean if b > boundary - 8 and a < boundary + 8]
+
+    pairs = []
+    for old in previous:
+        before = head(old)
+        for new in current:
+            after = head(new)
+            common = shared_time(before, after)
+            shorter = min(sum(b - a for a, b in turns) for turns in (before, after))
+            if common < 1 or common < shorter * 0.65:
+                continue
+            if old.vector is not None and new.vector is not None and old.vector @ new.vector < 0.25:
+                continue
+            pairs.append((common, old, new))
+    used = set()
+    for _, old, new in sorted(pairs, key=lambda pair: pair[0], reverse=True):
+        if old in used or new.group:
+            continue
+        group = old.group
+        if group is None:
+            group = VoiceGroup()
+            group.add(old)
+        group.add(new)
+        used.add(old)
+
+
+def voice_timeline(groups, duration):
+    # Reconcile the whole recording, seeding matches with its clearest voices.
+    minimum = min(6, max(1.5, duration / 10))
+    accepted = []
+    for group in sorted(groups, key=lambda item: item.evidence, reverse=True):
+        best = max(
+            ((float(group.centroid @ known.centroid), index) for index, known in enumerate(accepted)
+             if group.centroid is not None and known.centroid is not None and not known.conflicts(group)),
+            default=None,
+        )
+        strong = group.evidence >= minimum or (
+            len(group.members) > 1 and group.evidence >= min(4, minimum)
+        )
+        threshold = 0.50 if strong else 0.39
+        if best and best[0] >= threshold:
+            known = accepted[best[1]]
+            for track in group.members:
+                known.add(track)
+        elif strong:
+            accepted.append(group)
+    accepted.sort(key=lambda group: min(turn[0] for track in group.members for turn in track.core))
+    return sorted((start, end, speaker)
+                  for speaker, group in enumerate(accepted, 1)
+                  for track in group.members for start, end in track.core)
+
+
 def diarize(source, total, models, progress):
     import sherpa_onnx as sherpa
 
@@ -88,51 +230,35 @@ def diarize(source, total, models, progress):
         raise ValueError("Некорректная конфигурация модели.")
     model = sherpa.OfflineSpeakerDiarization(config)
     extractor = sherpa.SpeakerEmbeddingExtractor(embedding_config)
-    centroids, timeline = {}, []
-    next_id = 1
-    for start, end, left, pcm in windows(source, total, 90, 8):
+    previous, tracks = [], []
+    for index, (start, end, left, pcm) in enumerate(windows(source, total, 90, 8)):
         progress("speakers", start * RATE / total)
         if not len(pcm) or np.max(np.abs(pcm)) < 0.00025:
+            previous = []
             continue
-        tracks = collections.defaultdict(list)
+        local = collections.defaultdict(list)
         for turn in model.process(pcm).sort_by_start_time():
-            if turn.end + left > start and turn.start + left < end:
-                tracks[turn.speaker].append((turn.start, turn.end))
-        vectors = {}
-        for label, turns in tracks.items():
-            stream = extractor.create_stream()
-            remaining = 20 * RATE
-            for a, b in sorted(turns, key=lambda turn: turn[1] - turn[0], reverse=True):
-                piece = pcm[max(0, int(a * RATE)):min(int(b * RATE), int(a * RATE) + remaining)]
-                stream.accept_waveform(RATE, piece)
-                remaining -= len(piece)
-                if remaining <= 0:
-                    break
-            stream.input_finished()
-            if extractor.is_ready(stream):
-                vector = np.array(extractor.compute(stream))
-                norm = np.linalg.norm(vector)
-                if norm:
-                    vectors[label] = vector / norm
-        pairs = sorted(((float(vector @ centroid), label, speaker)
-                        for label, vector in vectors.items()
-                        for speaker, centroid in centroids.items()), reverse=True)
-        mapping, used = {}, set()
-        for score, label, speaker in pairs:
-            if score >= 0.55 and label not in mapping and speaker not in used:
-                mapping[label] = speaker
-                used.add(speaker)
-        for label, turns in tracks.items():
-            if label not in mapping:
-                mapping[label] = next_id
-                next_id += 1
-            speaker = mapping[label]
-            if label in vectors:
-                vector = vectors[label]
-                centroid = vector + centroids[speaker] if speaker in centroids else vector
-                centroids[speaker] = centroid / np.linalg.norm(centroid)
-            timeline.extend((max(start, a + left), min(end, b + left), speaker) for a, b in turns)
-    return sorted(timeline)
+            local[turn.speaker].append((turn.start + left, turn.end + left))
+        current = []
+        for label, turns in local.items():
+            core = [(max(a, start), min(b, end)) for a, b in turns if b > start and a < end]
+            if not core:
+                continue
+            others = [turn for voice, spans in local.items() if voice != label for turn in spans]
+            clean = list(exclusive_parts(turns, others))
+            vector, seconds = embedding_for(extractor, pcm, left, clean)
+            # Context helps identify a voice, but each second counts as evidence only once.
+            core_seconds = sum(max(0, min(b, end) - max(a, start)) for a, b in clean)
+            seconds = min(seconds, core_seconds)
+            current.append(VoiceTrack(index, core, clean, vector, seconds))
+        link_windows(previous, current, start)
+        previous = current
+        tracks.extend(current)
+    for track in tracks:
+        if track.group is None:
+            VoiceGroup().add(track)
+    groups = list(dict.fromkeys(track.group for track in tracks))
+    return voice_timeline(groups, total / RATE)
 
 
 def midpoint(word):
@@ -248,14 +374,17 @@ def run(directory, models, language, use_speakers, progress):
         segments = make_segments(transcribe(source, total, model, language, progress, languages), tracks)
     progress("finish")
     (directory / "pcm").unlink()
-    voices = {item["id"]: item for item in voice_samples(tracks)}
+    samples = {item["id"]: item for item in voice_samples(tracks)}
+    speaker_ids = {}
     for segment in segments:
         voice = segment["speaker"]
         if voice is not None:
-            voices.setdefault(voice, {"id": voice, "samples": []})
+            segment["speaker"] = speaker_ids.setdefault(voice, len(speaker_ids) + 1)
+    voices = [{"id": number, "samples": samples.get(voice, {}).get("samples", [])}
+              for voice, number in speaker_ids.items()]
     save(directory / "result.json", {
         "duration": total / RATE, "language": languages.most_common(1)[0][0] if languages else None,
-        "container": container, "codec": codec, "warning": warning, "voices": list(voices.values()),
+        "container": container, "codec": codec, "warning": warning, "voices": voices,
         "segments": segments,
     })
 

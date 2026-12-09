@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f5f6f2;
+  --panel: #fff;
+  --ink: #1b2b26;
+  --muted: #4b6258;
+  --line: #cbd6cf;
+  --accent: #205e49;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #15201b; --panel: #1c2b24; --ink: #e6f4eb; --muted: #b7cfc0; --line: #50675b; --accent: #8ed6b3; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { width: min(100% - 2rem, 780px); margin: clamp(2rem, 7vw, 5rem) auto; }
+header { margin-bottom: 1.75rem; }
+h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 3rem); line-height: 1.1; letter-spacing: -.035em; }
+h2 { margin: 0 0 .8rem; font-size: 1.35rem; }
+p { color: var(--muted); margin: .65rem 0 0; }
+p:empty { display: none; }
+section { padding: clamp(1rem, 4vw, 1.6rem); margin: 1rem 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.settings { margin: 1rem 0; gap: .8rem 1.35rem; }
+.drop { display: grid; gap: .35rem; padding: 1rem; border: 1px dashed var(--line); border-radius: 8px; cursor: pointer; }
+.drop.active { border-color: var(--accent); background: var(--paper); }
+#filename { color: var(--muted); overflow-wrap: anywhere; }
+button, select, input, textarea { font: inherit; }
+button, select, input:not([type=checkbox],[type=file]), textarea {
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); padding: .35rem .65rem;
+}
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); color: var(--paper); border-color: var(--accent); font-weight: 650; }
+a { color: var(--accent); }
+progress, audio { width: 100%; margin-top: .75rem; accent-color: var(--accent); }
+#voices { margin: .85rem 0; display: grid; gap: .5rem; }
+.voice { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.voice input, #key { max-width: 100%; }
+.exports { margin: 1rem 0; }
+.segment { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: .5rem; padding: .7rem 0; border-top: 1px solid var(--line); }
+.segment button { width: fit-content; color: var(--accent); font-variant-numeric: tabular-nums; }
+.segment small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.segment textarea { width: 100%; resize: vertical; field-sizing: content; min-height: 2.3rem; }
+@media (max-width: 460px) { .segment { grid-template-columns: 1fr; } }

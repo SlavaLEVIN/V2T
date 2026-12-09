@@ -1,0 +1,13 @@
+*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/server.py
+!/worker.py
+!/site/
+!/site/index.html
+!/site/app.js
+!/site/style.css
+!/.github/
+!/.github/workflows/
+!/.github/workflows/pages.yml

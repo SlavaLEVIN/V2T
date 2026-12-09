@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src http://127.0.0.1:8765; media-src http://127.0.0.1:8765; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Расшифровка записей</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Расшифровка записей</h1>
+    <p>Преобразуйте голосовые сообщения и лекции в текст на своём Mac.</p>
+  </header>
+  <section id="connection" hidden aria-label="Подключение к сервису">
+    <label for="key">Ключ из терминала</label>
+    <div class="row"><input id="key" type="password" autocomplete="off"><button id="connect" type="button">Подключить</button></div>
+    <p><a href="http://127.0.0.1:8765/" target="_blank" rel="noopener noreferrer">Открыть интерфейс локально</a></p>
+  </section>
+  <section aria-label="Импорт записи">
+    <label class="drop" id="drop" for="file">
+      <strong>Выберите или перетащите запись</strong>
+      <span id="filename">Аудиофайл или видео со звуком</span>
+      <input id="file" type="file">
+    </label>
+    <div class="row settings">
+      <label>Язык <select id="language"><option value="auto">Автоопределение</option><option value="ru">Русский</option><option value="en">Английский</option></select></label>
+      <label><input id="speakers" type="checkbox" checked> Разделить голоса</label>
+    </div>
+    <div class="row"><button id="start" type="button" class="primary" disabled>Расшифровать</button><button id="clear" type="button" hidden>Отменить</button></div>
+    <progress id="progress" max="1" hidden aria-label="Ход обработки"></progress>
+    <p id="status" role="status" aria-live="polite"></p>
+  </section>
+  <section id="result" hidden aria-label="Результат">
+    <h2>Расшифровка</h2>
+    <audio id="audio" controls preload="metadata" crossorigin="anonymous"></audio>
+    <p id="warning" role="status" hidden></p>
+    <div id="voices"></div>
+    <div class="row exports" aria-label="Экспорт">
+      <button id="copy" type="button">Копировать</button>
+      <button data-export="txt" type="button">TXT</button>
+      <button data-export="srt" type="button">SRT</button>
+      <button data-export="vtt" type="button">VTT</button>
+      <button data-export="json" type="button">JSON</button>
+      <label><input id="timestamps" type="checkbox" checked> Таймкоды в TXT</label>
+    </div>
+    <p id="exportStatus" role="status"></p>
+    <div id="transcript"></div>
+  </section>
+</main>
+</body>
+</html>
